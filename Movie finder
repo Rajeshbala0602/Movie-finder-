@@ -1,0 +1,214 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Movie Picker</title>
+    <!-- Load Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        /* Use Inter font */
+        body {
+            font-family: "Inter", sans-serif;
+        }
+        /* Simple spinner animation */
+        .spinner {
+            border: 4px solid rgba(0, 0, 0, 0.1);
+            width: 36px;
+            height: 36px;
+            border-radius: 50%;
+            border-left-color: #09f;
+            animation: spin 1s ease infinite;
+        }
+        @keyframes spin {
+            0% { transform: rotate(0deg); }
+            100% { transform: rotate(360deg); }
+        }
+    </style>
+</head>
+<body class="bg-gray-900 text-white min-h-screen flex items-center justify-center p-4">
+
+    <div class="bg-gray-800 p-8 rounded-xl shadow-2xl w-full max-w-md text-center">
+        <h1 class="text-4xl font-bold mb-6 text-transparent bg-clip-text bg-gradient-to-r from-blue-400 to-purple-500">Movie Picker</h1>
+        
+        <p class="text-gray-400 mb-6">Enter a genre (e.g., "Sci-Fi", "Comedy", "Thriller") and I'll pick a movie for you.</p>
+
+        <!-- Input Section -->
+        <div class="flex flex-col sm:flex-row gap-4 mb-6">
+            <input 
+                type="text" 
+                id="genreInput" 
+                placeholder="Enter genre..." 
+                class="flex-grow p-3 rounded-lg bg-gray-700 text-white placeholder-gray-500 focus:outline-none focus:ring-2 focus:ring-blue-500 transition-all"
+            >
+            <button 
+                id="pickButton" 
+                class="bg-blue-600 text-white font-semibold py-3 px-6 rounded-lg shadow-md hover:bg-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-offset-2 focus:ring-offset-gray-800 transition-all duration-300 ease-in-out transform hover:scale-105"
+            >
+                Pick Movie
+            </button>
+        </div>
+
+        <!-- Result Section -->
+        <div id="resultContainer" class="bg-gray-700 p-6 rounded-lg min-h-[100px] flex items-center justify-center transition-all">
+            <p id="resultText" class="text-gray-400">Your movie recommendation will appear here.</p>
+            <!-- Spinner (hidden by default) -->
+            <div id="loadingSpinner" class="spinner hidden"></div>
+        </div>
+    </div>
+
+    <script>
+        const genreInput = document.getElementById('genreInput');
+        const pickButton = document.getElementById('pickButton');
+        const resultContainer = document.getElementById('resultContainer');
+        const resultText = document.getElementById('resultText');
+        const loadingSpinner = document.getElementById('loadingSpinner');
+
+        // Add event listener to the button
+        pickButton.addEventListener('click', handleMoviePick);
+        // Allow pressing Enter in the input field
+        genreInput.addEventListener('keypress', (e) => {
+            if (e.key === 'Enter') {
+                handleMoviePick();
+            }
+        });
+
+        /**
+         * Handles the button click, validates input, and calls the API.
+         */
+        async function handleMoviePick() {
+            const genre = genreInput.value.trim();
+
+            if (!genre) {
+                showError("Please enter a genre first.");
+                return;
+            }
+
+            // Show loading state
+            showLoading();
+
+            try {
+                // Call the Gemini API to get a movie
+                const movieTitle = await getMovieRecommendation(genre);
+                // Display the result
+                showResult(movieTitle);
+            } catch (error) {
+                console.error("Error fetching movie:", error);
+                showError("Sorry, I couldn't pick a movie. Please try again.");
+            }
+        }
+
+        /**
+         * Calls the Gemini API to get a movie recommendation.
+         */
+        async function getMovieRecommendation(genre) {
+            // NOTE: The API key is an empty string.
+            // Canvas will automatically provide it in the runtime environment.
+            const apiKey = ""; 
+            const apiUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-09-2025:generateContent?key=${apiKey}`;
+
+            const systemPrompt = "You are a movie recommendation expert. Given a genre, recommend exactly one movie title. Do not add any extra text, headings, or formatting. Just output the movie title. For example, if the user says 'sci-fi', you might output 'Blade Runner 2049'.";
+            const userQuery = `Genre: ${genre}`;
+
+            const payload = {
+                contents: [{ parts: [{ text: userQuery }] }],
+                // Use Google Search grounding to find real, relevant movies
+                tools: [{ "google_search": {} }],
+                systemInstruction: {
+                    parts: [{ text: systemPrompt }]
+                },
+            };
+
+            // Call the API with exponential backoff
+            const response = await fetchWithBackoff(apiUrl, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(payload)
+            });
+
+            if (!response.ok) {
+                throw new Error(`API request failed with status ${response.status}`);
+            }
+
+            const result = await response.json();
+            const candidate = result.candidates?.[0];
+
+            if (candidate && candidate.content?.parts?.[0]?.text) {
+                // Return the clean text response
+                return candidate.content.parts[0].text;
+            } else {
+                // Handle cases where the response is empty or malformed
+                console.warn("Unexpected API response structure:", result);
+                throw new Error("Could not parse movie title from API response.");
+            }
+        }
+
+        /**
+         * Implements fetch with exponential backoff for API calls.
+         */
+        async function fetchWithBackoff(url, options, retries = 3, delay = 1000) {
+            try {
+                const response = await fetch(url, options);
+                if (!response.ok && response.status === 429 && retries > 0) {
+                    // Throttled, wait and retry
+                    await new Promise(resolve => setTimeout(resolve, delay));
+                    return fetchWithBackoff(url, options, retries - 1, delay * 2);
+                }
+                return response;
+            } catch (error) {
+                if (retries > 0) {
+                    // Network or other error, wait and retry
+                    await new Promise(resolve => setTimeout(resolve, delay));
+                    return fetchWithBackoff(url, options, retries - 1, delay * 2);
+                }
+                // Max retries reached, throw the error
+                throw error;
+            }
+        }
+
+        // --- UI Helper Functions ---
+
+        /**
+         * Shows the loading spinner and hides the text.
+         */
+        function showLoading() {
+            resultText.classList.add('hidden');
+            loadingSpinner.classList.remove('hidden');
+            resultContainer.classList.remove('border-red-500');
+            resultContainer.classList.remove('border-green-500');
+        }
+
+        /**
+         * Displays the final movie recommendation.
+         */
+        function showResult(movieTitle) {
+            loadingSpinner.classList.add('hidden');
+            resultText.textContent = movieTitle;
+            resultText.classList.remove('hidden');
+            resultText.classList.remove('text-red-400'); // Remove error color if present
+            resultText.classList.add('text-2xl', 'font-bold'); // Make result stand out
+            
+            // Add a subtle border for success
+            resultContainer.classList.remove('border-red-500');
+            resultContainer.classList.add('border-2', 'border-green-500');
+        }
+
+        /**
+         * Displays an error message in the result box.
+         */
+        function showError(message) {
+            loadingSpinner.classList.add('hidden');
+            resultText.textContent = message;
+            resultText.classList.remove('hidden');
+            resultText.classList.remove('text-2xl', 'font-bold'); // Reset text style
+            resultText.classList.add('text-red-400'); // Error color
+            
+            // Add a subtle border for error
+            resultContainer.classList.remove('border-green-500');
+            resultContainer.classList.add('border-2', 'border-red-500');
+        }
+
+    </script>
+</body>
+</html>
+
